@@ -6,6 +6,26 @@ from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
+class StationView:
+    """判罚用的站点纯数据视图（取数时固定，判罚期间不再读库）。"""
+
+    id: int
+    seq: int
+    name: str
+
+
+@dataclass(frozen=True)
+class PunchView:
+    """判罚用的原始打卡纯数据视图（取数时固定，判罚期间不再读库）。"""
+
+    id: int
+    bib: str
+    station_id: int
+    local_ms: int
+    received_ms: int
+
+
+@dataclass(frozen=True)
 class ActiveOffset:
     station_id: int
     offset_ms: int

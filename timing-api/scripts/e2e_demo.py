@@ -131,6 +131,32 @@ def main() -> int:
     show("10. BIB-1 全部原始打卡（6 笔，按站序/校正时刻排序）", status, raw)
     assert len(raw["punches"]) == 6
 
+    # 11. 榜单快照语义：整份 /results 用同一个 at_ms；后补的打卡不混入已有榜单
+    #     （跨请求并发由 pytest 用两个独立连接验证，这里验证对外可观测的字段）
+    status, table = call("GET", "/results", params={"at_ms": t0})
+    show("11. 整份榜单（每行 as_of_ms 相同，均取自本次取数时刻）", status, table)
+    assert len({row["as_of_ms"] for row in table}) == 1
+    assert table[0]["as_of_ms"] == t0
+    by_bib = {row["bib"]: row for row in table}
+    assert by_bib["BIB-1"]["status"] == "finished"
+    assert by_bib["BIB-2"]["status"] == "dnf"
+
+    # 榜单之后补传：BIB-2 补齐 cp2 + finish，下一次查询才完赛
+    # （cp1 此时按 +45000 校正为 +46s，故 cp2 取 +90s、finish 取 +180s 才严格递增）
+    for station, delta in [("cp2", 90_000), ("finish", 180_000)]:
+        st, body = call(
+            "POST",
+            "/punches",
+            {"bib": "BIB-2", "station": station, "local_ms": GUN + delta},
+        )
+        assert st == 201, body
+    status, next_table = call("GET", "/results", params={"at_ms": t0})
+    show("12. 下一次榜单：BIB-2 已按补传后的打卡完赛", status, next_table)
+    by_bib = {row["bib"]: row for row in next_table}
+    assert by_bib["BIB-2"]["status"] == "finished"
+    assert by_bib["BIB-2"]["elapsed_ms"] == 180_000
+    # 上一次榜单的 BIB-2 仍是 DNF，未被后续补传改写（快照已固定）
+
     print("\n全部断言通过 ✔  耗时约 {:.1f}s".format(time.time() - START))
     return 0
 

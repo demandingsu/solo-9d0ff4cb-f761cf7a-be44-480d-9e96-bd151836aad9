@@ -25,6 +25,7 @@ from sqlalchemy import (
     event,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+from sqlalchemy.pool import NullPool
 
 DB_PATH = os.environ.get("TIMING_DB_PATH", "/data/timing.db")
 CONNECT_ARGS = {"check_same_thread": False}
@@ -110,8 +111,48 @@ def make_engine(db_path: str | None = None):
     return engine
 
 
+def make_snapshot_engine(db_path: str | None = None):
+    """榜单取数专用的只读引擎：每次请求独立连接，事务内固定读快照。
+
+    写请求不能沿用同一套"显式 BEGIN"：SQLite 的延迟事务在 WAL 下由读升级
+    为写会立即 ``database is locked``，``busy_timeout`` 也不会重试。因此
+    只有榜单取数走这里，且 ``PRAGMA query_only`` 保证它绝不写库。
+    """
+    url = f"sqlite:///{db_path or DB_PATH}"
+    engine = create_engine(
+        url,
+        connect_args=CONNECT_ARGS,
+        poolclass=NullPool,
+        future=True,
+    )
+
+    @event.listens_for(engine, "connect")
+    def _set_readonly_pragma(dbapi_connection, _connection_record):  # noqa: ANN001
+        # 交给 "begin" 事件显式发 BEGIN；pysqlite 默认只在 DML 前隐式开事务，
+        # 纯 SELECT 各读各的快照。
+        dbapi_connection.isolation_level = None
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA query_only=ON")
+        cursor.close()
+
+    @event.listens_for(engine, "begin")
+    def _do_begin(conn):  # noqa: ANN001
+        # 第一条语句起固定读快照：同一事务内多次 SELECT（发令、站序、时差
+        # 版本、打卡）看到的是同一份已提交数据。
+        conn.exec_driver_sql("BEGIN")
+
+    return engine
+
+
 engine = make_engine()
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False, future=True)
+
+# 榜单取数专用：独立只读连接，用完即关，不影响写路径的锁行为。
+snapshot_engine = make_snapshot_engine()
+SnapshotSessionLocal = sessionmaker(
+    bind=snapshot_engine, expire_on_commit=False, future=True
+)
 
 
 def init_db() -> None:

@@ -254,9 +254,7 @@ def report_batch(
 # ---------------------------------------------------------------------------
 
 
-def _judgement_to_response(
-    session: Session, j: services.RaceJudgement
-) -> schemas.ResultResponse:
+def _judgement_to_response(j: services.RaceJudgement) -> schemas.ResultResponse:
     used = []
     for jp in j.used:
         st = j.station_by_id[jp.station_id]
@@ -291,20 +289,24 @@ def get_result(
     """查询单个选手：返回最早完赛用时及所用打卡；凑不齐站序即 DNF。"""
     require_race(session)
     judgement = services.judge_bib(session, bib, at_ms=at_ms)
-    return _judgement_to_response(session, judgement)
+    return _judgement_to_response(judgement)
 
 
 @app.get("/results", response_model=list[schemas.ResultResponse], tags=["查询"])
 def list_results(
     at_ms: int | None = Query(None, description="模拟查询时刻（毫秒），默认当前时刻"),
-    session: Session = Depends(get_session),
 ) -> list[schemas.ResultResponse]:
-    """所有出现过打卡的选手成绩一览。"""
-    require_race(session)
-    out = []
-    for bib in services.list_bibs(session):
-        out.append(_judgement_to_response(session, services.judge_bib(session, bib, at_ms=at_ms)))
-    return out
+    """所有出现过打卡的选手成绩一览（整份榜单按同一次取数判罚）。
+
+    开始取数时固定发令时刻、站序、时差版本与打卡，并固定判罚时刻：传了
+    ``at_ms`` 用传入值，否则用本次取数时的主钟时刻。取数开始后才提交的
+    补传打卡或时差更正，留到下一次查询生效。
+    """
+    # 用独立的只读连接取数：事务内固定读快照，且不会与写请求争锁。
+    with db.SnapshotSessionLocal() as snapshot_session:
+        require_race(snapshot_session)
+        judgements = services.judge_all(snapshot_session, at_ms=at_ms)
+    return [_judgement_to_response(j) for j in judgements]
 
 
 @app.get("/punches/{bib}", response_model=schemas.RawPunchesResponse, tags=["查询"])
