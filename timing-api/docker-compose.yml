@@ -1,0 +1,18 @@
+services:
+  timing-api:
+    build: .
+    container_name: walk-timing-api
+    ports:
+      - "8000:8000"
+    volumes:
+      - timing-data:/data
+    environment:
+      TIMING_DB_PATH: /data/timing.db
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  timing-data:
